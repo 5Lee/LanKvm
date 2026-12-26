@@ -40,6 +40,9 @@ enum LanKvmError: LocalizedError {
 final class WindowsClient {
     private(set) var target: LanKvmTarget?
     private(set) var screen: RemoteScreen?
+    private(set) var micFingerprint = ""
+    private(set) var supportsMicDemand = false
+    private(set) var supportsMicHover = false
     private(set) var supportsFileStream = false
     private(set) var supportsFolders = false
     private(set) var supportsLease = false
@@ -145,6 +148,9 @@ final class WindowsClient {
             width: (payload["width"] as? NSNumber)?.doubleValue ?? 1920,
             height: (payload["height"] as? NSNumber)?.doubleValue ?? 1080
         )
+        micFingerprint = payload["micFingerprint"] as? String ?? ""
+        supportsMicDemand = payload["micDemand"] as? Bool == true
+        supportsMicHover = supportsMicDemand && payload["micHover"] as? Bool == true
         supportsFileStream = payload["fileStream"] as? Bool == true
         supportsFolders = payload["fileTrees"] as? Bool == true
         supportsLease = (payload["version"] as? Int ?? 0) >= 4

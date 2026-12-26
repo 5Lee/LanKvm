@@ -31,6 +31,7 @@ echo "==> Compiling LanKvm.app"
 xcrun swiftc -O -swift-version 5 -target "$TARGET" \
   -framework AppKit -framework Network \
   -o "$APP/Contents/MacOS/LanKvm" \
+  "$HERE/Sources/MicAudio.swift" "$HERE/Sources/MicDemand.swift" "$HERE/Sources/MicPipe.swift" "$HERE/Sources/MicControl.swift" "$HERE/Sources/MicHover.swift" \
   "$HERE/Sources/main.swift" \
   "$HERE/Sources/DiagnosticLog.swift" "$HERE/Sources/AppController.swift" \
   "$HERE/Sources/WindowsClient.swift" \
@@ -61,11 +62,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>local.lankvm</string>
   <key>CFBundleExecutable</key><string>LanKvm</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.3.4</string>
-  <key>CFBundleVersion</key><string>11</string>
+  <key>CFBundleShortVersionString</key><string>1.5.1</string>
+  <key>CFBundleVersion</key><string>15</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>开启话筒共享后，LanKvm 将声音送到选中的 Mac 或已配对的 Windows，不保存录音。启用自动恢复后，重连时会重新使用这支话筒。</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>LanKvm connects to your Windows PC on the local network.</string>
 </dict>

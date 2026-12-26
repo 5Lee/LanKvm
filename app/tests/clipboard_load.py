@@ -70,7 +70,7 @@ RunLoop.main.add(Port(), forMode: .default)
 RunLoop.main.run()
 """)
     diagnostics = [mac / "DiagnosticLog.swift"] if (mac / "DiagnosticLog.swift").exists() else []
-    swift(build / "relay", build / "main.swift", build / "AppController.swift",
+    swift(build / "relay", build / "main.swift", build / "AppController.swift", *sorted(mac.glob("Mic*.swift")),
           *[mac / name for name in ["WindowsClient.swift", "Settings.swift", "Discovery.swift"]], *diagnostics)
 
 

@@ -11,8 +11,8 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Web.Script.Serialization;
 
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.5.1.0")]
 
 namespace LanKvm
 {
@@ -272,6 +272,7 @@ namespace LanKvm
     {
         private readonly int _port;
         private readonly int _inputPort;
+        internal MicReceiver Mic { get; private set; }
         private readonly string _token;
         private volatile bool _running;
         private TcpListener _listener;
@@ -331,6 +332,7 @@ namespace LanKvm
         {
             _listener = new TcpListener(IPAddress.Any, _port);
             _listener.Start();
+            Mic = new MicReceiver();
             _running = true;
             _leaseTimer = new System.Threading.Timer(ExpireInput, null, 1000, 1000);
             Console.WriteLine("DSH LAN KVM agent listening on TCP " + _port);
@@ -353,6 +355,7 @@ namespace LanKvm
             _backgroundStarted = true;
             _listener = new TcpListener(IPAddress.Any, _port);
             _listener.Start();
+            Mic = new MicReceiver();
             _running = true;
             _leaseTimer = new System.Threading.Timer(ExpireInput, null, 1000, 1000);
             Thread acceptThread = new Thread(AcceptLoop);
@@ -423,6 +426,15 @@ namespace LanKvm
             try
             {
                 client.NoDelay = true;
+                // A separate TLS connection to the same port carries microphone frames.
+                // Inspect the prefix without consuming the first TLS record.
+                client.ReceiveTimeout = 5000;
+                byte[] prefix = new byte[1];
+                if (client.Client.Receive(prefix, 0, 1, SocketFlags.Peek) != 1) return;
+                if (prefix[0] == 0x16) {
+                    Mic.Receive(client, client.GetStream(), _token);
+                    return;
+                }
                 client.ReceiveTimeout = 0;
                 client.SendTimeout = 15000;
                 NetworkStream stream = client.GetStream();
@@ -487,6 +499,7 @@ namespace LanKvm
             }
             try
             {
+                Mic.Stop();
                 if (_listener != null) _listener.Stop();
             }
             catch { }
@@ -757,12 +770,15 @@ namespace LanKvm
             return json.ToString();
         }
 
-        private static string PingJson()
+        private string PingJson()
         {
             Rectangle bounds = SystemInformation.VirtualScreen;
             StringBuilder json = new StringBuilder();
             json.Append("{\"ok\":true,\"agent\":\"lankvm\",\"version\":4,\"fileTrees\":true,\"fileStream\":true,");
             json.Append("\"machine\":").Append(Quote(Environment.MachineName)).Append(',');
+            json.Append("\"micFingerprint\":").Append(Quote(Mic.Fingerprint)).Append(',');
+            json.Append("\"micDemand\":true,");
+            json.Append("\"micHover\":true,");
             json.Append("\"left\":").Append(bounds.Left).Append(',');
             json.Append("\"top\":").Append(bounds.Top).Append(',');
             json.Append("\"width\":").Append(bounds.Width).Append(',');
@@ -1698,6 +1714,8 @@ namespace LanKvm
         private readonly Label _status;
         private readonly Label _counters;
         private readonly Label _token;
+        private readonly Label _mic;
+        private readonly ProgressBar _meter;
 
         public ControlWindow(AgentServer server)
         {
@@ -1707,7 +1725,7 @@ namespace LanKvm
             MaximizeBox = false;
             MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 330);
+            ClientSize = new Size(560, 420);
             TopMost = true;
             BackColor = Color.FromArgb(24, 26, 32);
             ForeColor = Color.Gainsboro;
@@ -1798,8 +1816,27 @@ namespace LanKvm
             firewall.ForeColor = Color.FromArgb(170, 170, 110);
             Controls.Add(firewall);
 
+            _mic = NewValue("", 18, 308, 390, 23);
+            _mic.ForeColor = Color.FromArgb(126, 216, 201);
+            _meter = new ProgressBar();
+            _meter.SetBounds(18, 338, 392, 9);
+            Controls.Add(_meter);
+            Button mute = new Button();
+            mute.Text = _server.Mic.Blocked ? "允许接收" : "停用接收";
+            mute.SetBounds(428, 312, 110, 34);
+            mute.Click += delegate {
+                bool saved = _server.Mic.SetBlocked(!_server.Mic.Blocked);
+                mute.Text = _server.Mic.Blocked ? "允许接收" : "停用接收";
+                RefreshStatus();
+                if (!saved) MessageBox.Show(this, "本次已停用接收，无法保存设置。请检查当前账户权限。", "LanKvm");
+            };
+            Controls.Add(mute);
+            string fp = _server.Mic.Fingerprint;
+            string pin = fp.Length >= 16 ? fp.Substring(0,16) : "不可用";
+            NewValue("输入设备  CABLE Output    ·    话筒配对码  " + pin, 18, 362, 524, 26).ForeColor = Color.Silver;
+
             _timer = new System.Windows.Forms.Timer();
-            _timer.Interval = 1000;
+            _timer.Interval = 180;
             _timer.Tick += delegate { RefreshStatus(); };
             _timer.Start();
             FormClosing += delegate { _server.Stop(); };
@@ -1837,6 +1874,8 @@ namespace LanKvm
         private void RefreshStatus()
         {
             bool running = _server.IsRunning;
+            _mic.Text = "共享话筒  ·  " + _server.Mic.Info;
+            _meter.Value = Math.Min(100,(int)(Math.Sqrt(_server.Mic.Peak/32768.0)*100));
             _status.Text = running ? "状态：正在监听" : "状态：已停止";
             _status.ForeColor = running ? Color.FromArgb(120, 220, 140) : Color.FromArgb(230, 120, 120);
             _counters.Text = "键鼠事件：" + _server.InputEvents

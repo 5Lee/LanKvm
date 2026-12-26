@@ -104,6 +104,8 @@ def run():
         returned = next(i for i,e in enumerate(records) if e.get("active") is False and e["type"] == "active")
         assert all(dict(type="key", vk=vk, down=False) in records[:returned] for vk in (87,162))
         assert records[returned-3] == dict(type="mouse", kind="up", button="right")
+        assert [item["action"] for item in records if item.get("type") == "micKey"] == ["switch", "mute", "warm"] * 2
+        print("PASS mic hotkeys on both sides, no repeat or key-up events forwarded")
         print("PASS camera drag, overlapping buttons, edge rearming, game lock, hotkey and releases", flush=True)
 
         a = records.index({"check": "modifiers"})
@@ -160,7 +162,7 @@ Task { @MainActor in
 }
 dispatchMain()
 """)
-            compile_swift(tmp / "relay-check", tmp / "main.swift", tmp / "AppController.swift",
+            compile_swift(tmp / "relay-check", tmp / "main.swift", tmp / "AppController.swift", *sorted(MAC.glob("Mic*.swift")),
                           tmp / "WindowsClient.swift", MAC / "Discovery.swift", MAC / "Settings.swift", MAC / "DiagnosticLog.swift")
             subprocess.run([tmp / "relay-check", str(http.server_port), key_stream], check=True, timeout=30)
             http.shutdown()

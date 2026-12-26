@@ -1,7 +1,7 @@
 @echo off
 REM LanKvm - build LanKvm.exe from source.
 REM
-REM Only needed when you change LanKvm.cs. The shipped package already contains
+REM Only needed when you change LanKvm.cs or Microphone.cs. The shipped package already contains
 REM a compiled LanKvm.exe, so ordinary users never run this.
 
 setlocal
@@ -15,11 +15,11 @@ if not exist "%CSC%" (
   exit /b 1
 )
 
-"%CSC%" /nologo /target:winexe /out:"%HERE%LanKvm.exe" ^
+"%CSC%" /nologo /codepage:65001 /reference:System.Security.dll /reference:Accessibility.dll /target:winexe /out:"%HERE%LanKvm.exe" ^
   /reference:System.Windows.Forms.dll ^
   /reference:System.Drawing.dll ^
   /reference:System.Web.Extensions.dll ^
-  "%HERE%LanKvm.cs"
+  "%HERE%LanKvm.cs" "%HERE%Microphone.cs"
 
 if errorlevel 1 (
   echo Build failed.

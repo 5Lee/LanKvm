@@ -150,3 +150,29 @@ extension KvmHelper {
     }
 }
 KvmHelper.checkMissingKeyUp()
+
+extension KvmHelper {
+    func checkMicShortcuts() {
+        let modifiers: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
+        func key(_ code: UInt16, down: Bool, repeatKey: Bool = false) -> Bool {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+            event.flags = modifiers
+            if repeatKey { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+            return handleTap(type: down ? .keyDown : .keyUp, event: event) == nil
+        }
+        precondition(!key(46,down:true) && !key(46,down:false))
+        handleOnMain(command:["action":"micShortcuts","enabled":true])
+        precondition(!key(34,down:true) && !key(34,down:false))
+        handleOnMain(command:["action":"micShortcuts","enabled":true,"warm":true])
+        for state in [false,true] {
+            active = state
+            for code: UInt16 in [46,47,34] {
+                precondition(key(code,down:true))
+                precondition(key(code,down:true,repeatKey:true))
+                precondition(key(code,down:false))
+            }
+            precondition(heldKeys.isEmpty && active == state)
+        }
+    }
+}
+KvmHelper().checkMicShortcuts()

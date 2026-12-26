@@ -160,6 +160,9 @@ final class KvmHelper {
     private var active = false
     private var trusted = false
     private var hotkeyHeld = false
+    private var micShortcuts = false
+    private var micWarm = false
+    private var micHeld = Set<Int64>()
     private var permissionTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
 
@@ -316,6 +319,9 @@ final class KvmHelper {
             }
         case "leftCommandIsWin":
             if let enabled = command["enabled"] as? Bool { leftCommandIsWin = enabled }
+        case "micShortcuts":
+            micShortcuts = command["enabled"] as? Bool == true
+            micWarm = command["warm"] as? Bool == true
         case "lockReturn":
             lockReturn = command["enabled"] as? Bool == true
         case "cursor":
@@ -955,6 +961,17 @@ final class KvmHelper {
 
         let keycode = event.getIntegerValueField(.keyboardEventKeycode)
 
+        if type == .keyUp && micHeld.remove(keycode) != nil { return nil }
+        if type == .keyDown && micHeld.contains(keycode) { return nil }
+        let chord: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
+        if micShortcuts && type == .keyDown && (keycode == 46 || keycode == 47 || (micWarm && keycode == 34))
+            && event.flags.intersection(chord) == chord {
+            micHeld.insert(keycode)
+            if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                emit(["type":"micKey", "action":keycode == 46 ? "switch" : keycode == 34 ? "warm" : "mute"])
+            }
+            return nil
+        }
         if hotkeyHeld {
             if type == .keyUp && keycode == HOTKEY_KEYCODE {
                 hotkeyHeld = false

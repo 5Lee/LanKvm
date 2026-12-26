@@ -30,11 +30,11 @@ if not exist "%CSC%" (
   exit /b 1
 )
 
-"%CSC%" /nologo /target:winexe /out:"%HERE%LanKvm.exe" ^
+"%CSC%" /nologo /codepage:65001 /reference:System.Security.dll /reference:Accessibility.dll /target:winexe /out:"%HERE%LanKvm.exe" ^
   /reference:System.Windows.Forms.dll ^
   /reference:System.Drawing.dll ^
   /reference:System.Web.Extensions.dll ^
-  "%HERE%LanKvm.cs"
+  "%HERE%LanKvm.cs" "%HERE%Microphone.cs"
 
 if errorlevel 1 (
   echo.

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import ServiceManagement
 
 /// The Mac side of LanKvm.
 ///
@@ -8,9 +9,10 @@ import Foundation
 /// and provides the menu bar interface. This is the standalone counterpart of
 /// the DSH plugin: same helper, no DSH required.
 @MainActor
-final class AppController: NSObject {
+final class AppController: NSObject, NSMenuDelegate {
     static let shared = AppController()
 
+    let microphone = MicControl()
     private var client = WindowsClient()
     private var httpInput: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
@@ -34,6 +36,12 @@ final class AppController: NSObject {
     private var statusItem: NSStatusItem?
     private var menu: NSMenu?
     private var settingsWindow: SettingsWindow?
+    private var loginStatus = SMAppService.Status.notRegistered
+    private var asleep = false
+    private var inactiveSession = false
+    private var screenLocked = false
+    private static let lockEvent = Notification.Name("com.apple.screenIsLocked")
+    private static let unlockEvent = Notification.Name("com.apple.screenIsUnlocked")
 
     // Connection state
     private(set) var target: LanKvmTarget?
@@ -43,7 +51,9 @@ final class AppController: NSObject {
     private(set) var streamUp = false
     private(set) var edgeMode = "right"
     private(set) var clipboardEnabled = (UserDefaults.standard.object(forKey: "syncClipboard") as? Bool) ?? true
-    private(set) var active = false
+    private(set) var active = false {
+        didSet { if active != oldValue { microphone.cursor(windows: active) } }
+    }
     private(set) var trusted = false
 
     // Input batching
@@ -95,6 +105,25 @@ final class AppController: NSObject {
         diagnostics = DiagnosticLog()
         diagnostics?.start()
         signal(SIGPIPE, SIG_IGN)
+        MicHardware.restore()
+        microphone.onChange = { [weak self] in
+            guard let self else { return }
+            self.sendMicShortcuts()
+            self.refreshMenu()
+        }
+        NotificationCenter.default.addObserver(self, selector:#selector(audioSessionChanged(_:)), name:NSApplication.willTerminateNotification, object:nil)
+        for event in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
+                      NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(audioSessionChanged(_:)), name:event, object:nil)
+        }
+        for event in [Self.lockEvent, Self.unlockEvent] {
+            DistributedNotificationCenter.default().addObserver(self, selector:#selector(audioSessionChanged(_:)), name:event,
+                                                                object:nil, suspensionBehavior:.deliverImmediately)
+        }
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        screenLocked = session?["CGSSessionScreenIsLocked"] as? Bool == true
+        inactiveSession = session?[kCGSessionOnConsoleKey as String] as? Bool == false
+        microphone.setSuspended(screenLocked || inactiveSession)
         buildMenu()
         // The child helper inherits this grant, so it must be requested here.
         ensureAccessibilityPermission(prompt: true)
@@ -113,6 +142,20 @@ final class AppController: NSObject {
         }
     }
 
+    @objc private func audioSessionChanged(_ note: Notification) {
+        switch note.name {
+        case NSApplication.willTerminateNotification: microphone.setSuspended(true); return
+        case NSWorkspace.willSleepNotification: asleep = true
+        case NSWorkspace.didWakeNotification: asleep = false
+        case NSWorkspace.sessionDidResignActiveNotification: inactiveSession = true
+        case NSWorkspace.sessionDidBecomeActiveNotification: inactiveSession = false
+        case Self.lockEvent: screenLocked = true
+        case Self.unlockEvent: screenLocked = false
+        default: return
+        }
+        microphone.setSuspended(screenLocked || inactiveSession || asleep)
+    }
+
     func shutdown() {
         disconnect()
         if let helper, helper.isRunning {
@@ -128,6 +171,11 @@ final class AppController: NSObject {
     }
 
     // MARK: - Helper process
+
+    private func sendMicShortcuts() {
+        sendHelper(["action":"micShortcuts", "enabled":microphone.enabled,
+                    "warm":microphone.ready && microphone.onDemand && !microphone.muted])
+    }
 
     /// Installs the helper next to the app on first run, then launches it.
     func ensureHelper() {
@@ -273,6 +321,7 @@ final class AppController: NSObject {
         case "ready":
             diagnostics?.record("helper.ready")
             helperReady = true
+            sendMicShortcuts()
             trusted = message["trusted"] as? Bool == true
             sendHelper(["action": "lockReturn", "enabled": lockReturn])
             sendHelper(["action": "edge", "mode": connected ? edgeMode : "off"])
@@ -281,6 +330,9 @@ final class AppController: NSObject {
                             "width": screen.width, "height": screen.height])
             }
             if connected, edgeMode == "off" { sendHelper(["action": "activate"]) }
+        case "micKey":
+            if let action = message["action"] as? String { microphone.hotkey(action) }
+            return
         case "active":
             active = connected && message["active"] as? Bool == true
             if !active { clearCursorFeedback(); flushInput() }
@@ -473,6 +525,8 @@ final class AppController: NSObject {
             retryDelay = 2
             diagnostics?.record("receiver.connected")
             Settings.saveTarget(candidate)
+            microphone.connected(candidate, fingerprint:session.micFingerprint,
+                                 supportsDemand:session.supportsMicDemand, supportsHover:session.supportsMicHover)
             session.onSlowAcknowledgement = { [weak self] milliseconds in
                 self?.diagnostics?.record("input.ack_wait_ms " + String(milliseconds))
             }
@@ -583,6 +637,7 @@ final class AppController: NSObject {
     }
 
     func disconnect() {
+        microphone.disconnect()
         clearCursorFeedback()
         reconnectTask?.cancel()
         reconnectTask = nil
@@ -719,13 +774,38 @@ final class AppController: NSObject {
         item.button?.image?.isTemplate = true
         statusItem = item
         menu = NSMenu()
+        loginStatus = SMAppService.mainApp.status
+        menu?.delegate = self
         item.menu = menu
+        refreshMenu()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let status = SMAppService.mainApp.status
+        if status != loginStatus {
+            loginStatus = status
+            refreshMenu()
+        }
+    }
+
+    @objc private func toggleLoginItem() {
+        let service = SMAppService.mainApp
+        do {
+            switch service.status {
+            case .enabled: try service.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default: try service.register()
+            }
+        } catch { presentError("无法更改登录启动设置：\(error.localizedDescription)") }
+        loginStatus = service.status
         refreshMenu()
     }
 
     func refreshMenu() {
         guard let menu else { return }
         menu.removeAllItems()
+        statusItem?.button?.title = microphone.badge
+        statusItem?.button?.toolTip = microphone.title
 
         let state: String
         if !trusted {
@@ -737,6 +817,7 @@ final class AppController: NSObject {
         }
         menu.addItem(label: "LanKvm — \(state)")
         if let target { menu.addItem(label: "   \(target.host):\(target.port)") }
+        menu.addItem(microphone.menuItem())
         if !streamUp && connected { menu.addItem(label: "   （HTTP 回退模式）") }
         menu.addItem(.separator())
 
@@ -790,6 +871,12 @@ final class AppController: NSObject {
         clipboardItem.target = self
         clipboardItem.state = clipboardEnabled ? .on : .off
         menu.addItem(clipboardItem)
+
+        let loginTitle = loginStatus == .requiresApproval ? "在系统设置中允许登录启动…" : "登录时启动 LanKvm"
+        let login = NSMenuItem(title: loginTitle, action: #selector(toggleLoginItem), keyEquivalent: "")
+        login.target = self
+        login.state = loginStatus == .enabled ? .on : .off
+        menu.addItem(login)
 
         menu.addItem(.separator())
         if !trusted {
